@@ -54,7 +54,7 @@ logger = logging.getLogger(__name__)
 # ssmclientlib is regenerated, then call the generated ssm.api_asset.<stub> instead.
 # ---------------------------------------------------------------------------
 class _SSMClientWithBulk(SSMClient):
-    """SSMClient extended with the new bulk TWAS/impact endpoints"""
+    """SSMClient extended with the new bulk TWAS/impact endpoints and the per-asset misbehaviours read"""
 
     def __init__(self, *args, cookie=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -62,6 +62,22 @@ class _SSMClientWithBulk(SSMClient):
 
     def _bulk_headers(self):
         return {"Cookie": self._fwd_cookie} if self._fwd_cookie else {}
+
+    def get_asset_misbehaviour_sets(self, model_id, asset_id):
+        """GET /models/{modelId}/assets/{assetId}/misbehaviours -> {uri: MisbehaviourSet}, the misbehaviour sets of one asset
+        (without their causes and effects), instead of getting the whole asset"""
+        api_client = self.api_asset.api_client
+        param = api_client.param_serialize(
+            method='GET',
+            resource_path='/models/{modelId}/assets/{assetId}/misbehaviours',
+            path_params={'modelId': model_id, 'assetId': asset_id},
+            header_params={'Accept': api_client.select_header_accept(['*/*'])},
+            auth_settings=[])
+        response_data = api_client.call_api(*param)
+        response_data.read()
+        return api_client.response_deserialize(
+            response_data=response_data,
+            response_types_map={'200': "Dict[str, MisbehaviourSet]"}).data
 
     def update_twas_bulk(self, model_id, asset_id, twas_payload):
         r = requests.put(
@@ -144,8 +160,8 @@ def apply_targets(ssm: SSMClient, model_webkey: str, asset_id: str, targets: lis
     ms_payload = []
     if imp_targets:
         try:
-            asset = ssm.api_asset.get_asset_in_model(model_webkey, asset_id)
-            for ms in (getattr(asset, "misbehaviour_sets", None) or {}).values():
+            misbehaviour_sets = ssm.get_asset_misbehaviour_sets(model_webkey, asset_id)
+            for ms in (misbehaviour_sets or {}).values():
                 ms_label = (getattr(ms, "misbehaviour_label", None) or getattr(ms, "label", None) or "")
                 level = imp_targets.get(ms_label.lower())
                 if not level or _set_level_uri(ms.impact_level, level) is None:
