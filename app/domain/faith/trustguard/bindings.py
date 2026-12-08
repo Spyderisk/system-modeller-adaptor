@@ -190,6 +190,11 @@ def apply_targets(ssm: SSMClient, model_webkey: str, asset_id: str, targets: lis
         except Exception as e:
             applied["errors"].append(f"get_asset_control_sets: {e}")
 
+    # 1d. TrustGuard data that is parsed by translate() but not applicable to SSM    
+    criticality_targets = [t for t in targets if t["kind"] in ("criticality", "criticality_answer")]
+    threat_likelihood_targets = [t for t in targets if t["kind"] == "threat_likelihood"]
+    risk_targets = [t for t in targets if t["kind"] == "risk"]
+
     # 2. Apply the changes to SSM in bulk, recording any errors.
 
     # 2a. Apply TWAs (one bulk request)
@@ -214,10 +219,21 @@ def apply_targets(ssm: SSMClient, model_webkey: str, asset_id: str, targets: lis
         except Exception as e:
             applied["errors"].append(f"controls (proposed={proposed}): {e}")
 
+    # 2d. TrustGuard data that is d NOT applicable to SSM
+    if criticality_targets:        
+        logger.debug("not applying %d criticality values: no such concept in SSM", len(criticality_targets))
+
+    if threat_likelihood_targets:        
+        logger.debug("not applying %d threat likelihoods: computed by SSM", len(threat_likelihood_targets))
+
+    if risk_targets:        
+        logger.debug("not applying %d risks: computed by SSM", len(risk_targets))
+
     # Record any target properties that didn't match a property on this asset.
     matched = {a["twa"].lower() for a in applied["twas"]} | \
               {a["misbehaviour"].lower() for a in applied["impacts"]} | \
               {a["control"].lower() for a in applied["controls"]}
-    applied["unmatched"] = [t["property"] for t in targets if t["property"].lower() not in matched]
+    applied["unmatched"] = [t["property"] for t in targets
+                            if t["kind"] in ("trustworthiness", "impact", "control") and t["property"].lower() not in matched]
 
     return applied

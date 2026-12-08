@@ -81,13 +81,13 @@ def get_latest_assessment(asset_hub_id: str) -> dict:
 
 def bind_trustguard_asset(*, model_webkey: str, asset_id: str, external_id: str,
                           ssm_cookie: Optional[str]) -> dict:
-    """Fetch the TrustGuard properties for `external_id`, translate them and
+    """Fetch the latest TrustGuard assessment of the asset hub id `external_id`, translate it and
     apply the result to the SSM asset `asset_id`.
 
     Raises TrustGuardError / ServiceTokenError if TrustGuard cannot be queried;
     SSM-side failures are reported in the returned summary's "errors".
     """
-    tg_json = get_trustguard_client().get_asset(external_id)
+    tg_json = get_trustguard_client().get_latest_assessment_details(external_id)
     targets = translate(tg_json)
 
     ssm = make_ssm_client(ssm_cookie)

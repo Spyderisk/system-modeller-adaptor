@@ -28,45 +28,114 @@
 ##
 ## TrustGuard -> Spyderisk translation
 ##
-## >>> PLACEHOLDER — to be replaced with the real
-## >>> TrustGuard -> Spyderisk ontology mapping once we have access to the
-## >>> real TrustGuard JSON format and property semantics. <<<
+## Parses TrustGuard's latest-assessment json (AssessmentStatusDto, from
+## GET /assessment/latest/details/{assetHubId}) into SSM targets.
+##
+## NOTE: the TrustGuard -> Spyderisk *names* are not mapped yet: "property" is
+## TrustGuard's own identifier (e.g. SECURE_CONFIDENTIALITY, ID066).
 ##
 ##///////////////////////////////////////////////////////////////////////
 
-from fastapi.logger import logger
+import logging
+import re
 
-# Spyderisk qualitative levels, lowest -> highest.
-LEVELS = ["Very Low", "Low", "Medium", "High", "Very High"]
-VALID_KINDS = ("trustworthiness", "impact")
+logger = logging.getLogger(__name__)
+
+# TrustGuard qualitative levels -> Spyderisk level labels
+LEVEL_MAP = {
+    "NEGLIGIBLE": "Negligible",
+    "VERY_LOW": "Very Low",
+    "LOW": "Low",
+    "MEDIUM": "Medium",
+    "HIGH": "High",
+    "VERY_HIGH": "Very High",
+}
+
+
+# Lookup ignoring case and separators: "VERY_HIGH", "Very High" and "VeryHigh" all find "Very High"
+_LEVEL_LOOKUP = {k.replace("_", ""): v for k, v in LEVEL_MAP.items()}
+
+
+def _level(answer):
+    return _LEVEL_LOOKUP.get(re.sub(r"[^A-Za-z]", "", str(answer)).upper()) if answer is not None else None
+
+
+def _yes_no(answer):
+    a = str(answer).strip().upper() if answer is not None else ""
+    return True if a == "YES" else False if a == "NO" else None
 
 
 def translate(tg_json: dict) -> list:
-    """Normalise a TrustGuard asset json into SSM {kind, property, level} targets;
+    """Turn a TrustGuard assessment (AssessmentStatusDto) into SSM targets.
 
-    PLACEHOLDER
+    Applied to SSM today:
+      - responses.tw_property (property "impact"): impact of losing the named trustworthiness characteristic
+        -> {"kind": "impact", "property": <referencedEntity>, "level": <label>}
+      - responses.control (property "implementation", answer YES/NO)
+        -> {"kind": "control", "property": <ontologyUri, e.g. ID066>, "label": <referencedEntity>, "enabled": bool}
 
-    Returns a list of dicts:
-        [{"kind": "trustworthiness"|"impact", "property": <str>, "level": <str>},
-         {"kind": "control", "property": <control label>, "enabled": <bool>}, ...]
+    Parsed, but deliberately not applied to SSM (see apply_targets: SSM has no concept of criticality, and
+    computes threat likelihoods and risks itself):
+      - responses.threat (property "likelihood")
+        -> {"kind": "threat_likelihood", "property": <ontologyUri>, "label": <referencedEntity>, "level": <label>}
+      - responses.criticality (yes/no/other answers to the criticality questions)
+        -> {"kind": "criticality_answer", "property": <question id>, "label": <question>, "answer": <raw answer>}
+      - criticalityLevel (overall) -> {"kind": "criticality", "level": <label>}
+      - risks (TrustGuard's own risk calculations, keyed by trustworthiness property)
+        -> {"kind": "risk", "property": <threat>, "tw_property", "likelihood", "consequence", "risk_value",
+            "mitigations": [{"control": <controlUri>, "status": <status>}]}
     """
+    tg_json = tg_json or {}
+    responses = tg_json.get("responses") or {}
     targets = []
-    for attr in (tg_json or {}).get("attributes", []) or []:
-        kind = attr.get("kind")
-        prop = attr.get("property")
-        level = attr.get("level")
-        if kind not in VALID_KINDS or not prop or level not in LEVELS:
-            logger.warning(f"[trustguard.translate] skipping invalid attribute: {attr}")
-            continue
-        targets.append({"kind": kind, "property": prop, "level": level})
 
-    for ctl in (tg_json or {}).get("controls", []) or []:
-        label = ctl.get("control")
-        enabled = ctl.get("enabled")
-        if not label or not isinstance(enabled, bool):
-            logger.warning(f"[trustguard.translate] skipping invalid control: {ctl}")
+    for r in responses.get("tw_property") or []:
+        prop, level = r.get("referencedEntity"), _level(r.get("answer"))
+        if r.get("property") != "impact" or not prop or level is None:
+            logger.warning("[trustguard.translate] skipping invalid tw_property response: %s", r)
             continue
-        targets.append({"kind": "control", "property": label, "enabled": enabled})
+        targets.append({"kind": "impact", "property": prop, "level": level})
 
-    logger.info(f"[trustguard.translate]: {len(targets)} targets")
+    for r in responses.get("control") or []:
+        prop, enabled = r.get("ontologyUri"), _yes_no(r.get("answer"))
+        if r.get("property") != "implementation" or not prop or enabled is None:
+            logger.warning("[trustguard.translate] skipping invalid control response: %s", r)
+            continue
+        targets.append({"kind": "control", "property": prop, "label": r.get("referencedEntity"), "enabled": enabled})
+
+    for r in responses.get("threat") or []:
+        prop, level = r.get("ontologyUri"), _level(r.get("answer"))
+        if r.get("property") != "likelihood" or not prop or level is None:
+            logger.warning("[trustguard.translate] skipping invalid threat response: %s", r)
+            continue
+        targets.append({"kind": "threat_likelihood", "property": prop, "label": r.get("referencedEntity"), "level": level})
+
+    for r in responses.get("criticality") or []:
+        if r.get("questionId") is None or r.get("answer") is None:
+            logger.warning("[trustguard.translate] skipping invalid criticality response: %s", r)
+            continue
+        targets.append({"kind": "criticality_answer", "property": str(r["questionId"]),
+                        "label": r.get("referencedEntity"), "answer": r["answer"]})
+
+    if tg_json.get("criticalityLevel") is not None:
+        level = _level(tg_json["criticalityLevel"])
+        if level is None:
+            logger.warning("[trustguard.translate] skipping invalid criticalityLevel: %s", tg_json["criticalityLevel"])
+        else:
+            targets.append({"kind": "criticality", "property": "criticalityLevel", "level": level})
+
+    for tw_property, risks in (tg_json.get("risks") or {}).items():
+        for risk in risks or []:
+            if not risk.get("threat"):
+                logger.warning("[trustguard.translate] skipping invalid risk: %s", risk)
+                continue
+            targets.append({
+                "kind": "risk", "property": risk["threat"], "tw_property": risk.get("twProperty") or tw_property,
+                "likelihood": _level(risk.get("threatLikelihood")), "consequence": _level(risk.get("consequenceLevel")),
+                "risk_value": _level(risk.get("riskValue")),
+                "mitigations": [{"control": m.get("controlUri"), "status": m.get("status")}
+                                for m in risk.get("mitigations") or []]})
+
+    logger.info("[trustguard.translate]: %d targets: %s", len(targets),
+                {k: sum(1 for t in targets if t["kind"] == k) for k in sorted({t["kind"] for t in targets})})
     return targets
