@@ -101,9 +101,13 @@ def bind_trustguard_asset(*, model_webkey: str, asset_id: str, external_id: str,
     for err in applied["errors"]:
         logger.warning("[trustguard.bind] ERROR DETAIL: %s", err)
 
+    responses = tg_json.get("responses") or {}
     return {
         "asset_id": asset_id,
         "external_id": external_id,
+        # how many impacts and controls TrustGuard sent, to compare with what was applied
+        "received": {"impacts": len(responses.get("tw_property") or []),
+                     "controls": len(responses.get("control") or [])},
         "translated": targets,
         "applied": applied,
     }
