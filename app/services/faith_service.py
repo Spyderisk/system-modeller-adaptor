@@ -40,7 +40,7 @@ from typing import Optional
 
 from app.core.config2 import settings
 from app.core.service_token import ServiceTokenProvider
-from app.domain.faith.trustguard.bindings import apply_targets, make_ssm_client
+from app.domain.faith.trustguard.bindings import apply_targets, check_asset_type, make_ssm_client
 from app.domain.faith.trustguard.client.trustguard_client import TrustGuardClient
 from app.domain.faith.trustguard.translate import translate
 
@@ -84,13 +84,15 @@ def bind_trustguard_asset(*, model_webkey: str, asset_id: str, external_id: str,
     """Fetch the latest TrustGuard assessment of the asset hub id `external_id`, translate it and
     apply the result to the SSM asset `asset_id`.
 
-    Raises TrustGuardError / ServiceTokenError if TrustGuard cannot be queried;
+    Raises TrustGuardError / ServiceTokenError if TrustGuard cannot be queried, and TranslationError /
+    AssetTypeMismatchError if its asset cannot be mapped to the SSM asset;
     SSM-side failures are reported in the returned summary's "errors".
     """
     tg_json = get_trustguard_client().get_latest_assessment_details(external_id)
     targets = translate(tg_json)
 
     ssm = make_ssm_client(ssm_cookie)
+    check_asset_type(ssm, model_webkey, asset_id, tg_json["asset"]["type"], targets)
     applied = apply_targets(ssm, model_webkey, asset_id, targets)
 
     logger.info("[trustguard.bind] applied %d TWAs, %d impacts, %d controls, %d unmatched, %d errors",

@@ -30,6 +30,8 @@ from fastapi import APIRouter, HTTPException, Path, Query, Request, status
 from pydantic import BaseModel
 
 from app.core.service_token import ServiceTokenError
+from app.domain.faith.trustguard.bindings import AssetTypeMismatchError
+from app.domain.faith.trustguard.translate import TranslationError
 from app.domain.faith.trustguard.client.trustguard_client import (
     TrustGuardError,
     TrustGuardNotFoundError,
@@ -74,6 +76,7 @@ def latest_assessment(
 @router.post("/faith/models/{model_webkey}/bind",
              responses={
                  404: {"description": "External asset not found in TrustGuard."},
+                 422: {"description": "The TrustGuard asset cannot be mapped to the selected SSM asset."},
                  502: {"description": "TrustGuard unreachable or returned an error."},
                  },
              summary="Fetch TrustGuard properties and apply them to an SSM asset",
@@ -97,6 +100,8 @@ def bind_asset(
         )
     except TrustGuardNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except (TranslationError, AssetTypeMismatchError) as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
     except (TrustGuardError, ServiceTokenError) as e:
         logger.error("TrustGuard bind failed: %s", e)
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))

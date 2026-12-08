@@ -31,33 +31,19 @@
 ## Parses TrustGuard's latest-assessment json (AssessmentStatusDto, from
 ## GET /assessment/latest/details/{assetHubId}) into SSM targets.
 ##
-## NOTE: the TrustGuard -> Spyderisk *names* are not mapped yet: "property" is
-## TrustGuard's own identifier (e.g. SECURE_CONFIDENTIALITY, ID066).
+## The translation is based on the mapping tables in mappings.py.
 ##
 ##///////////////////////////////////////////////////////////////////////
 
 import logging
-import re
+
+from app.domain.faith.trustguard import mappings
 
 logger = logging.getLogger(__name__)
 
-# TrustGuard qualitative levels -> Spyderisk level labels
-LEVEL_MAP = {
-    "NEGLIGIBLE": "Negligible",
-    "VERY_LOW": "Very Low",
-    "LOW": "Low",
-    "MEDIUM": "Medium",
-    "HIGH": "High",
-    "VERY_HIGH": "Very High",
-}
 
-
-# Lookup ignoring case and separators: "VERY_HIGH", "Very High" and "VeryHigh" all find "Very High"
-_LEVEL_LOOKUP = {k.replace("_", ""): v for k, v in LEVEL_MAP.items()}
-
-
-def _level(answer):
-    return _LEVEL_LOOKUP.get(re.sub(r"[^A-Za-z]", "", str(answer)).upper()) if answer is not None else None
+class TranslationError(Exception):
+    """The TrustGuard assessment cannot be translated to SSM (reported to the user)"""
 
 
 def _yes_no(answer):
@@ -69,10 +55,13 @@ def translate(tg_json: dict) -> list:
     """Turn a TrustGuard assessment (AssessmentStatusDto) into SSM targets.
 
     Applied to SSM today:
-      - responses.tw_property (property "impact"): impact of losing the named trustworthiness characteristic
-        -> {"kind": "impact", "property": <referencedEntity>, "level": <label>}
+      - responses.tw_property (property "impact"): impact of losing the named trustworthiness characteristic,
+        mapped to the SSM consequence with mappings.CONSEQUENCES, by the property and the TrustGuard asset type
+        -> {"kind": "impact", "property": <SSM consequence, e.g. LossOfConfidentiality>, "level": <label>,
+            "tg_property": <referencedEntity>, "ssm_asset_type": <SSM asset type>}
+        (kind "impact_linked_asset" if the consequence belongs to another SSM asset than the bound one)
       - responses.control (property "implementation", answer YES/NO)
-        -> {"kind": "control", "property": <ontologyUri, e.g. ID066>, "label": <referencedEntity>, "enabled": bool}
+        -> {"kind": "control", "property": <SSM control, with mappings.CONTROLS>, "tg_control": <ontologyUri>, "enabled": bool}
 
     Parsed, but deliberately not applied to SSM (see apply_targets: SSM has no concept of criticality, and
     computes threat likelihoods and risks itself):
@@ -89,22 +78,45 @@ def translate(tg_json: dict) -> list:
     responses = tg_json.get("responses") or {}
     targets = []
 
+    asset_type = (tg_json.get("asset") or {}).get("type")
+    if asset_type not in mappings.CONSEQUENCES:
+        raise TranslationError(f"TrustGuard asset type '{asset_type}' has no mapping in mappings.py")
+
+    unmapped = set()
     for r in responses.get("tw_property") or []:
-        prop, level = r.get("referencedEntity"), _level(r.get("answer"))
+        prop, level = r.get("referencedEntity"), mappings.level(r.get("answer"))
         if r.get("property") != "impact" or not prop or level is None:
             logger.warning("[trustguard.translate] skipping invalid tw_property response: %s", r)
             continue
-        targets.append({"kind": "impact", "property": prop, "level": level})
+        consequences = mappings.CONSEQUENCES[asset_type].get(prop)
+        if not consequences:
+            unmapped.add(prop)
+            continue
+        for c in consequences:
+            targets.append({
+                # a consequence of another SSM asset (e.g. the Model Parameters of an AI Model) can't be set on the bound asset
+                "kind": "impact" if c.applies_to_bound_asset else "impact_linked_asset",
+                "property": c.ssm_consequence, "level": level,
+                "tg_property": prop, "ssm_asset_type": c.ssm_asset_type})
+    if unmapped:
+        logger.warning("[trustguard.translate] no SSM consequence for %s on TrustGuard asset type '%s'",
+                       sorted(unmapped), asset_type)
 
+    unmapped = set()
     for r in responses.get("control") or []:
         prop, enabled = r.get("ontologyUri"), _yes_no(r.get("answer"))
         if r.get("property") != "implementation" or not prop or enabled is None:
             logger.warning("[trustguard.translate] skipping invalid control response: %s", r)
             continue
-        targets.append({"kind": "control", "property": prop, "label": r.get("referencedEntity"), "enabled": enabled})
+        if prop not in mappings.CONTROLS:
+            unmapped.add(prop)
+            continue
+        targets.append({"kind": "control", "property": mappings.CONTROLS[prop], "tg_control": prop, "enabled": enabled})
+    if unmapped:
+        logger.warning("[trustguard.translate] no SSM control for %s", sorted(unmapped))
 
     for r in responses.get("threat") or []:
-        prop, level = r.get("ontologyUri"), _level(r.get("answer"))
+        prop, level = r.get("ontologyUri"), mappings.level(r.get("answer"))
         if r.get("property") != "likelihood" or not prop or level is None:
             logger.warning("[trustguard.translate] skipping invalid threat response: %s", r)
             continue
@@ -118,7 +130,7 @@ def translate(tg_json: dict) -> list:
                         "label": r.get("referencedEntity"), "answer": r["answer"]})
 
     if tg_json.get("criticalityLevel") is not None:
-        level = _level(tg_json["criticalityLevel"])
+        level = mappings.level(tg_json["criticalityLevel"])
         if level is None:
             logger.warning("[trustguard.translate] skipping invalid criticalityLevel: %s", tg_json["criticalityLevel"])
         else:
@@ -131,11 +143,9 @@ def translate(tg_json: dict) -> list:
                 continue
             targets.append({
                 "kind": "risk", "property": risk["threat"], "tw_property": risk.get("twProperty") or tw_property,
-                "likelihood": _level(risk.get("threatLikelihood")), "consequence": _level(risk.get("consequenceLevel")),
-                "risk_value": _level(risk.get("riskValue")),
+                "likelihood": mappings.level(risk.get("threatLikelihood")), "consequence": mappings.level(risk.get("consequenceLevel")),
+                "risk_value": mappings.level(risk.get("riskValue")),
                 "mitigations": [{"control": m.get("controlUri"), "status": m.get("status")}
                                 for m in risk.get("mitigations") or []]})
 
-    logger.info("[trustguard.translate]: %d targets: %s", len(targets),
-                {k: sum(1 for t in targets if t["kind"] == k) for k in sorted({t["kind"] for t in targets})})
     return targets

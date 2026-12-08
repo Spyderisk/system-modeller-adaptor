@@ -54,7 +54,7 @@ logger = logging.getLogger(__name__)
 # ssmclientlib is regenerated, then call the generated ssm.api_asset.<stub> instead.
 # ---------------------------------------------------------------------------
 class _SSMClientWithBulk(SSMClient):
-    """SSMClient extended with the new bulk TWAS/impact endpoints and the per-asset misbehaviours read"""
+    """SSMClient extended with the new bulk TWAS/impact endpoints and the per-asset misbehaviours and type reads"""
 
     def __init__(self, *args, cookie=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -78,6 +78,22 @@ class _SSMClientWithBulk(SSMClient):
         return api_client.response_deserialize(
             response_data=response_data,
             response_types_map={'200': "Dict[str, MisbehaviourSet]"}).data
+
+    def get_asset_type(self, model_id, asset_id):
+        """GET /models/{modelId}/assets/{assetId}/type -> the URI of the type of one asset,
+        instead of getting the whole asset"""
+        api_client = self.api_asset.api_client
+        param = api_client.param_serialize(
+            method='GET',
+            resource_path='/models/{modelId}/assets/{assetId}/type',
+            path_params={'modelId': model_id, 'assetId': asset_id},
+            header_params={'Accept': api_client.select_header_accept(['*/*'])},
+            auth_settings=[])
+        response_data = api_client.call_api(*param)
+        response_data.read()
+        return api_client.response_deserialize(
+            response_data=response_data,
+            response_types_map={'200': "Asset"}).data.type
 
     def update_twas_bulk(self, model_id, asset_id, twas_payload):
         r = requests.put(
@@ -122,6 +138,22 @@ def _set_level_uri(level_obj, level_label):
             level_obj.uri = new_uri
             return new_uri
     return None
+
+
+class AssetTypeMismatchError(Exception):
+    """The SSM asset is not of the type the TrustGuard asset maps to (reported to the user)"""
+
+
+def check_asset_type(ssm: SSMClient, model_webkey: str, asset_id: str, tg_asset_type: str, targets: list):
+    """Raise AssetTypeMismatchError unless the SSM asset has the type the impact targets were mapped to"""
+    expected = {t["ssm_asset_type"] for t in targets if t["kind"] == "impact"}
+    if not expected:
+        return
+    actual = (ssm.get_asset_type(model_webkey, asset_id) or "").split("#")[-1]
+    if actual not in expected:
+        raise AssetTypeMismatchError(
+            f"A TrustGuard asset of type {tg_asset_type} maps to an SSM asset of type {' or '.join(sorted(expected))}, "
+            f"but the selected asset has type {actual}.")
 
 
 def apply_targets(ssm: SSMClient, model_webkey: str, asset_id: str, targets: list) -> dict:
@@ -191,6 +223,7 @@ def apply_targets(ssm: SSMClient, model_webkey: str, asset_id: str, targets: lis
             applied["errors"].append(f"get_asset_control_sets: {e}")
 
     # 1d. TrustGuard data that is parsed by translate() but not applicable to SSM    
+    linked_asset_impact_targets = [t for t in targets if t["kind"] == "impact_linked_asset"]
     criticality_targets = [t for t in targets if t["kind"] in ("criticality", "criticality_answer")]
     threat_likelihood_targets = [t for t in targets if t["kind"] == "threat_likelihood"]
     risk_targets = [t for t in targets if t["kind"] == "risk"]
@@ -220,6 +253,11 @@ def apply_targets(ssm: SSMClient, model_webkey: str, asset_id: str, targets: lis
             applied["errors"].append(f"controls (proposed={proposed}): {e}")
 
     # 2d. TrustGuard data that is d NOT applicable to SSM
+    if linked_asset_impact_targets:
+        # TODO: find the linked "Model parameter" asset and apply these impacts to it.
+        logger.debug("not applying %d impacts of linked assets: %s", len(linked_asset_impact_targets),
+                     sorted({t["ssm_asset_type"] for t in linked_asset_impact_targets}))
+
     if criticality_targets:        
         logger.debug("not applying %d criticality values: no such concept in SSM", len(criticality_targets))
 

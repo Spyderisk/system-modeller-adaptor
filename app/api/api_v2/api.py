@@ -47,7 +47,6 @@ from .endpoints.ssm import validate
 from .endpoints.ssm import get_ssm_host
 
 # TrustGuard integration (external-binding) endpoints
-from .endpoints.trustguard import bindings as trustguard_bindings
 from .endpoints.trustguard import faith as trustguard_faith
 
 from app.api.api_v1.endpoints.fogprotect import fog_protect
@@ -70,7 +69,6 @@ router.include_router(validate.router)
 router.include_router(get_ssm_host.router)
 
 # TrustGuard external-binding
-router.include_router(trustguard_bindings.router)
 router.include_router(trustguard_faith.router)
 
 if SSM_ADAPTOR_MODE.lower() in ["debug", "all"]:
