@@ -5,7 +5,7 @@
 ##///////////////////////////////////////////////////////////////////////
 
 import re
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 
 def _normalise(level) -> str:
@@ -30,41 +30,63 @@ def level(answer):
     return _LEVEL_LOOKUP.get(_normalise(answer)) if answer is not None else None
 
 
-class Consequence(NamedTuple):
-    ssm_asset_type: str                  # type of the SSM asset that has the consequence
-    ssm_consequence: str                 # the misbehaviour (consequence type) label in SSM
-    applies_to_bound_asset: bool = True  # False: the consequence is of another SSM asset than the bound one
+class Via(NamedTuple):
+    """How to reach the SSM asset of a mapped item (consequence, TWA, control) from the bound asset:
+    the (single) asset that is linked to it by an SSM relation"""
+    relation: str  # local name of the SSM relation type in the domain model
+    endpoint: str  # where the target asset is on the relation: "to" (bound asset -relation-> target) or "from" (target -relation-> bound asset)
 
 
-# TrustGuard asset type -> TrustGuard property (referencedEntity of its "impact" answers) -> SSM consequences
+class Mapped(NamedTuple):
+    """The SSM item (consequence, TWA or control) a TrustGuard item is mapped to"""
+    ssm_name: str                        # its label in SSM
+    via: Optional[Via] = None            # None: the item is on the bound asset; otherwise on the asset linked to it by this relation
+
+
+# The model parameters (weights) of an MLModel: the Data asset the MLModel hasParameters
+MODEL_PARAMETERS = Via("hasParameters", "to")
+
+# TrustGuard asset type -> the SSM asset type it is bound to
+# TODO: fill in marked entries with proper values
+ASSET_TYPES = {
+    "AIModel": "MLModel",
+    "Dataset (Training / Fine-tuning / Testing)": "Data (Training)", #TODO
+    "Dataset (Input)": "Data (Input)",   #TODO
+    "Dataset (Output)": "Data (Output)", #TODO
+}
+
+# TrustGuard asset type -> TrustGuard property (referencedEntity of its "impact" answers) -> SSM consequences (Mapped)
 CONSEQUENCES = {
-    "MODEL": {
+    "AIModel": {
         # Not implemented yet in the SSM domain model
-        "SAFE": [Consequence("MLModel", "LossOfSafety")],
-        # Not implemented yet in the SSM domain model: needs a link from the AI Model to the Model Parameters (data asset)
-        "SECURE_CONFIDENTIALITY": [Consequence("AI Model (Model Parameters)", "LossOfConfidentiality", False)],
-        "SECURE_INTEGRITY": [Consequence("AI Model (Model Parameters)", "LossOfIntegrity", False)],
+        "SAFE": [Mapped("LossOfSafety")],
+        # The model parameters are a data asset linked from the MLModel
+        "SECURE_CONFIDENTIALITY": [Mapped("LossOfConfidentiality", MODEL_PARAMETERS)],
+        "SECURE_INTEGRITY": [Mapped("LossOfIntegrity", MODEL_PARAMETERS)],
         # Not implemented yet in the SSM domain model
-        "SECURE_AVAILABILITY": [Consequence("MLModel", "LossOfAvailability")],
-        "RESILIENT": [Consequence("MLModel", "LossOfRobustness")],
+        "SECURE_AVAILABILITY": [Mapped("LossOfAvailability")],
+        "RESILIENT": [Mapped("LossOfRobustness")],
     },
-    # TODO: use TrustGuard's names for the dataset asset types, and SSM's names for the SSM asset types
     "Dataset (Training / Fine-tuning / Testing)": {
-        "SECURE_CONFIDENTIALITY": [Consequence("Data (Training)", "LossOfConfidentiality")],
-        "SECURE_INTEGRITY": [Consequence("Data (Training)", "LossOfIntegrity")],
+        "SECURE_CONFIDENTIALITY": [Mapped("LossOfConfidentiality")],
+        "SECURE_INTEGRITY": [Mapped("LossOfIntegrity")],
     },
     "Dataset (Input)": {
-        "SECURE_CONFIDENTIALITY": [Consequence("Data (Input)", "LossOfConfidentiality")],
-        "SECURE_INTEGRITY": [Consequence("Data (Input)", "LossOfIntegrity")],
-        "SECURE_AVAILABILITY": [Consequence("Data (Input)", "LossOfAvailability")],
+        "SECURE_CONFIDENTIALITY": [Mapped("LossOfConfidentiality")],
+        "SECURE_INTEGRITY": [Mapped("LossOfIntegrity")],
+        "SECURE_AVAILABILITY": [Mapped("LossOfAvailability")],
     },
     "Dataset (Output)": {
-        "SECURE_CONFIDENTIALITY": [Consequence("Data (Output)", "LossOfConfidentiality")],
-        "SECURE_INTEGRITY": [Consequence("Data (Output)", "LossOfIntegrity")],
-        "SECURE_AVAILABILITY": [Consequence("Data (Output)", "LossOfAvailability")],
+        "SECURE_CONFIDENTIALITY": [Mapped("LossOfConfidentiality")],
+        "SECURE_INTEGRITY": [Mapped("LossOfIntegrity")],
+        "SECURE_AVAILABILITY": [Mapped("LossOfAvailability")],
     },
 }
 
-# TrustGuard control (ontologyUri, e.g. "ID066") -> SSM control label
+# TrustGuard control -> SSM control (Mapped)
 # TODO: fill in once the mapping is known
 CONTROLS = {}
+
+# TrustGuard trustworthiness property -> SSM trustworthiness attribute (Mapped)
+# TrustGuard does not send trustworthiness levels yet (translate() does not use this); filled in once it does
+TWAS = {}

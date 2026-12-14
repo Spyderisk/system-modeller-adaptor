@@ -3,9 +3,11 @@ import os
 
 import pytest
 
+from app.domain.faith.trustguard import mappings
 from app.domain.faith.trustguard.translate import TranslationError, translate
 
 HERE = os.path.dirname(__file__)
+VIA = mappings.Via("someRelation", "to")
 
 
 def _real():
@@ -13,13 +15,40 @@ def _real():
         return json.load(f)
 
 
-def test_invalid_entries_are_skipped():
-    tg = {"asset": {"type": "MODEL"}, "responses": {
+@pytest.fixture
+def tg_type(monkeypatch):
+    """A TrustGuard asset type with a small test mapping, so that the tests do not depend on the real mapping"""
+    monkeypatch.setitem(mappings.ASSET_TYPES, "TG_TYPE", "SsmType")
+    monkeypatch.setitem(mappings.CONSEQUENCES, "TG_TYPE", {"P1": [mappings.Mapped("Consequence1")],
+                                                          "P2": [mappings.Mapped("Consequence2", VIA)]})
+    monkeypatch.setitem(mappings.CONTROLS, "C1", mappings.Mapped("Control1"))
+    monkeypatch.setitem(mappings.CONTROLS, "C2", mappings.Mapped("Control2", VIA))
+    return "TG_TYPE"
+
+
+def test_mapped_items_become_targets_with_their_via(tg_type):
+    tg = {"asset": {"type": tg_type}, "responses": {
+        "tw_property": [{"referencedEntity": "P1", "property": "impact", "answer": "HIGH"},
+                        {"referencedEntity": "P2", "property": "impact", "answer": "LOW"},
+                        {"referencedEntity": "UNMAPPED", "property": "impact", "answer": "LOW"}],
+        "control": [{"ontologyUri": "C1", "property": "implementation", "answer": "YES"},
+                    {"ontologyUri": "C2", "property": "implementation", "answer": "NO"},
+                    {"ontologyUri": "UNMAPPED", "property": "implementation", "answer": "YES"}]}}
+    by_property = {t["property"]: t for t in translate(tg)}
+
+    assert {p: t["value"] for p, t in by_property.items()} == {
+        "Consequence1": mappings.level("HIGH"), "Consequence2": mappings.level("LOW"), "Control1": True, "Control2": False}
+    assert "via" not in by_property["Consequence1"] and "via" not in by_property["Control1"]
+    assert by_property["Consequence2"]["via"] == by_property["Control2"]["via"] == {"relation": "someRelation", "endpoint": "to"}
+
+
+def test_invalid_entries_are_skipped(tg_type):
+    tg = {"asset": {"type": tg_type}, "responses": {
         "tw_property": [
-            {"referencedEntity": "SAFE", "property": "impact", "answer": "BOGUS"},
+            {"referencedEntity": "P1", "property": "impact", "answer": "BOGUS"},
             {"referencedEntity": None, "property": "impact", "answer": "LOW"}],
         "control": [
-            {"ontologyUri": "ID001", "property": "implementation", "answer": "MAYBE"},
+            {"ontologyUri": "C1", "property": "implementation", "answer": "MAYBE"},
             {"ontologyUri": None, "property": "implementation", "answer": "YES"}]}}
     assert translate(tg) == []
 
@@ -29,27 +58,12 @@ def test_unknown_asset_type_is_an_error():
         translate({"asset": {"type": "NO_SUCH_TYPE"}, "responses": {}})
 
 
-def test_parts_not_applied_to_ssm_yet_are_parsed():
+def test_a_real_assessment_translates_into_targets():
     targets = translate(_real())
-    kinds = {}
-    for t in targets:
-        kinds.setdefault(t["kind"], []).append(t)
-    assert len(kinds["threat_likelihood"]) == 15
-    assert len(kinds["criticality_answer"]) == 5
-    assert kinds["criticality"] == [{"kind": "criticality", "property": "criticalityLevel", "level": "Very High"}]
-    assert len(kinds["risk"]) == sum(len(v) for v in _real()["risks"].values())
-
-    assert next(t for t in kinds["threat_likelihood"] if t["property"] == "ID065") == {
-        "kind": "threat_likelihood", "property": "ID065",
-        "label": "Speculative Decoding Side-Channel Attack", "level": "Negligible"}
-    assert next(t for t in kinds["criticality_answer"] if t["property"] == "1")["answer"] == "YES"
-    risk = next(t for t in kinds["risk"] if t["property"] == "Model-query Oracle Threat")
-    assert (risk["tw_property"], risk["likelihood"], risk["consequence"], risk["risk_value"]) == \
-        ("Secure and resilient", "Very High", "Very High", "High")
-    assert risk["mitigations"][0] == {"control": "ID020", "status": "NO_ACTION"}
+    assert targets and all({"kind", "property", "value"} <= t.keys() for t in targets)
 
 
 def test_level_ignores_case_and_separators():
-    from app.domain.faith.trustguard.mappings import level as _level
-    assert {_level(x) for x in ("VERY_HIGH", "Very High", "VeryHigh", "veryhigh")} == {"Very High"}
-    assert _level("nonsense") is None and _level(None) is None
+    variants = {mappings.level(x) for x in ("VERY_HIGH", "Very High", "VeryHigh", "veryhigh")}
+    assert len(variants) == 1 and None not in variants
+    assert mappings.level("nonsense") is None and mappings.level(None) is None
